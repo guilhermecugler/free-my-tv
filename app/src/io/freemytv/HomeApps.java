@@ -24,6 +24,7 @@ import android.graphics.drawable.Drawable;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
+import android.net.Uri;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.View;
@@ -57,12 +58,15 @@ final class HomeApps {
     static final int APP = 0, LIVE_TV = 1, INPUT = 2, ALL_APPS = 3, SETTINGS = 4, ANDROID_SETTINGS = 5;
     /** The "HDMI Inputs" button: opens the bottom drawer on the inputs (the home screen handles it). */
     static final int INPUTS = 7;
+    /** The "More picks" button: the next three recommendations (the home screen handles it). */
+    static final int MORE = 8;
     /** Image size of each card (16:9; on screen it shows up to ~330 px wide). */
     static final int TILE_W = 384, TILE_H = 216;
 
     static final class Item {
         int kind;
         String key, label, pkg, inputId, number;
+        String link;        // opens this in the app (a pick's page in Stremio); null = the app's start screen
         String symbol;      // icon for the shortcuts and special cards
         Bitmap tile;        // 16:9 card (apps and specials)
         Bitmap logo;        // colored logo with no background (shelf); null = use the card
@@ -351,7 +355,9 @@ final class HomeApps {
         Intent intent;
         switch (it.kind) {
             case APP:
-                intent = launchIntent(a.getPackageManager(), it.pkg);
+                intent = it.link == null ? null : new Intent(Intent.ACTION_VIEW, Uri.parse(it.link)).setPackage(it.pkg);
+                if (intent != null && intent.resolveActivity(a.getPackageManager()) == null) intent = null;
+                if (intent == null) intent = launchIntent(a.getPackageManager(), it.pkg);
                 if (intent != null) intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                 break;
             case LIVE_TV:
@@ -408,6 +414,11 @@ final class HomeApps {
      * The TV's antenna (tuner) input, or null. The TV maker's hardware tuner comes first: system apps also declare
      * tuner inputs (TCL: AirPlay), and Android names the hardware ones "…/HW<id>".
      */
+    /** Whether the TV has HDMI ports (TV boxes and streamers have none). */
+    static boolean hasHdmi(Context c) {
+        return !inputs(c, true).isEmpty();
+    }
+
     static String tunerInput(Context c) {
         TvInputManager tim = (TvInputManager) c.getSystemService(Context.TV_INPUT_SERVICE);
         if (tim == null) return null;

@@ -7,6 +7,7 @@ final class Spanish {
     static String text(String english) {
         switch (english) {
             case "Live TV": return "TV en vivo";
+            case "More picks": return "Más sugerencias";
             case "All Apps": return "Todas las apps";
             case "Settings": return "Ajustes";
             case "Home Settings": return "Ajustes de inicio";
@@ -86,6 +87,7 @@ final class Spanish {
             case "Automatic": return "Automático";
             case "Light": return "Claro";
             case "Dark": return "Oscuro";
+            case "Home sounds": return "Sonidos de inicio";
             case "Weather widget": return "Widget del clima";
             case "Quotes widget": return "Widget de cotizaciones";
             case "On": return "Activado";

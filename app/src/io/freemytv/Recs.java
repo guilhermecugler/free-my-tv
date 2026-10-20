@@ -32,10 +32,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Home screen picks ("This morning / afternoon / tonight"): what's trending this week plus recent releases, only from
+ * Home screen picks ("This morning / afternoon / tonight"): what's trending today plus recent releases, only from
  * the streaming apps installed on the TV (Netflix, Prime Video, Disney+, Max, Apple TV, Hulu, Paramount+, Peacock,
- * Globoplay...), via TMDB (an open movie database that knows what streams where in each country). Three per hour.
- * "Watch" opens the service's app.
+ * Globoplay, Crunchyroll...), via TMDB (an open movie database that knows what streams where in each country). Three per hour.
+ * "Watch" opens the service's app. With Stremio installed, every trending title shows: the ones on none of the TV's
+ * services open their page in Stremio.
  *
  * Each person uses their own free TMDB key (config.properties "tmdb_key", built into the app). It never goes to the log.
  */
@@ -44,6 +45,7 @@ final class Recs {
         int id;
         String kind;            // "movie" or "tv"
         String title, backdrop, meta = "", app, pkg;
+        String link;            // the title's page in the app (Stremio), or null
         boolean detailed;
     }
 
@@ -53,7 +55,13 @@ final class Recs {
     private static final String IMAGES = "https://image.tmdb.org/t/p/original";
     private static final long LIST_EVERY = 6 * 3600_000L;
     /** Bump when what is saved for each title changes (the saved list is discarded and fetched again). */
-    private static final int CACHE_VERSION = 3;
+    private static final int CACHE_VERSION = 6;
+    /** The list's mix: this many movies for each show. */
+    private static final int MOVIES_PER_SHOW = 2;
+    /** Titles in the list (and images kept on disk, so the screensaver doesn't download them again and again). */
+    private static final int MAX_PICKS = 40;
+    /** Of those, kept for the recent releases on the TV's services (trending fills them when there are fewer). */
+    private static final int RELEASES = 12;
     private static final int MANHA = 0, TARDE = 1, NOITE = 2;
     static final String[] PERIOD_LABEL = {"PARA ESTA MANHÃ", "PARA ESTA TARDE", "PARA ESTA NOITE"};
     static final String[] PERIOD_LABEL_EN = {"THIS MORNING", "THIS AFTERNOON", "TONIGHT"};
@@ -69,7 +77,10 @@ final class Recs {
         {"globoplay", "globoplay", "com.globo.globotv"},
         {"max", "max", "com.wbd.stream"},
         {"apple tv", "appletv", "com.apple.atve.androidtv.appletv"},
+        {"crunchyroll", "crunchyroll", "com.crunchyroll.crunchyroid"},
     };
+    /** Opens the trending titles that are on none of the TV's services (by IMDb id, how Stremio knows titles). */
+    private static final String STREMIO = "com.stremio.one";
     private static final Map<String, String> SERVICE_NAME = new HashMap<>();
     static {
         SERVICE_NAME.put("netflix", "Netflix");
@@ -81,6 +92,8 @@ final class Recs {
         SERVICE_NAME.put("globoplay", "Globoplay");
         SERVICE_NAME.put("max", "Max");
         SERVICE_NAME.put("appletv", "Apple TV");
+        SERVICE_NAME.put("crunchyroll", "Crunchyroll");
+        SERVICE_NAME.put("stremio", "Stremio");
     }
     /** Country for "what streams where" (config.properties "tmdb_region", e.g. US, GB, BR). */
     private static final String REGION = Config.TMDB_REGION.trim().toUpperCase(Locale.ROOT);
@@ -107,6 +120,7 @@ final class Recs {
     private volatile boolean light;     // light design: builds only the cards (all three tabs' cards fit in memory)
     private volatile long failedAt, keyStamp;
     private volatile String listLanguage = "";   // language used for the saved titles, genres and texts
+    private volatile long skip;    // "More picks": sets of three moved past this hour's (negative = back)
 
     private Recs(Context c) {
         context = c;
@@ -169,6 +183,15 @@ final class Recs {
 
     /** This hour's 3, movies only ("movie") or shows only ("tv"); null = both (the home screen tabs). */
     List<Pick> now(String kind) {
+        return now(kind, skip);
+    }
+
+    /** The 3 that "More picks" (or the home screen's own rotation) shows next: their images can be ready first. */
+    List<Pick> next(String kind) {
+        return now(kind, skip + 1);
+    }
+
+    private List<Pick> now(String kind, long sets) {
         List<Pick> list = new ArrayList<>();
         if (!hasKey(context)) return list;    // no TMDB key: no recommendations
         Map<String, Boolean> have = new HashMap<>();   // one look per app, not per title (this runs every 15 s)
@@ -182,10 +205,23 @@ final class Recs {
         List<Pick> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (int i = 0; i < list.size() && out.size() < 3; i++) {
-            Pick p = list.get((int) ((hour * 3 + i) % list.size()));
+            Pick p = list.get((int) Math.floorMod((hour + sets) * 3 + i, (long) list.size()));
             if (seen.add(franchise(p.title))) out.add(p);
         }
         return out;
+    }
+
+    /**
+     * The next (or, negative, previous) three picks of the list. False when the tab has no others to show. The new
+     * ones get their details and images in the background.
+     */
+    boolean more(String kind, int sets) {
+        int count = 0;
+        for (Pick p : picks) if (kind == null || kind.equals(p.kind)) count++;
+        if (!hasKey(context) || count <= 3) return false;
+        skip += sets;
+        refreshIfStale();
+        return true;
     }
 
     /** "Law & Order: Special Victims Unit" → "law & order" (what comes before ":" or " - "). */
@@ -240,7 +276,7 @@ final class Recs {
         boolean stale = newKey || p != period || now - listAt > LIST_EVERY || now < listAt || picks.isEmpty()
                 || !listLanguage.equals(Ui.language);
         boolean missing = false;
-        for (Pick pick : wanted()) missing |= !pick.detailed || !hasImage(pick);
+        for (Pick pick : ahead()) missing |= !pick.detailed || !hasImage(pick);
         if (!stale && !missing) return;
         keyStamp = stamp;
         fetching = true;
@@ -250,7 +286,7 @@ final class Recs {
                 // One failing title doesn't stop the others; whatever has no app on the TV is not downloaded.
                 int failures = 0, tried = 0;
                 String last = "";
-                for (Pick pick : wanted()) {
+                for (Pick pick : ahead()) {
                     tried++;
                     try {
                         if (!pick.detailed) fetchDetails(pick);
@@ -356,6 +392,17 @@ final class Recs {
         return out;
     }
 
+    /** wanted() plus each tab's next three: details and images on disk before they show. */
+    private List<Pick> ahead() {
+        List<Pick> out = wanted();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Pick p : out) seen.add(key(p));
+        for (String kind : new String[] {null, "movie", "tv"}) {
+            for (Pick p : next(kind)) if (seen.add(key(p))) out.add(p);
+        }
+        return out;
+    }
+
     /** Movies and shows are numbered separately on TMDB: a pick is identified by type + number. */
     static String key(Pick p) {
         return p.kind + ":" + p.id;
@@ -381,11 +428,11 @@ final class Recs {
         for (int id : services.keySet()) ids.append(ids.length() == 0 ? "" : "|").append(id);
         String common = "&language=" + lang() + "&watch_region=" + REGION + "&with_watch_monetization_types=flatrate&include_adult=false"
                 + "&sort_by=popularity.desc&with_watch_providers=" + URLEncoder.encode(ids.toString(), "UTF-8");
-        // 1. Trending this week (TMDB goes by what people are watching and searching for right now), only what is
+        // 1. Trending today (TMDB goes by what people are watching and searching for right now), only what is
         //    on one of the TV's services: the details say where (and are then ready).
         List<Pick> hotMovies = new ArrayList<>(), hotShows = new ArrayList<>();
         for (String kind : new String[] {"movie", "tv"}) {
-            JSONArray hot = get("/trending/" + kind + "/week?language=" + lang()).getJSONArray("results");
+            JSONArray hot = get("/trending/" + kind + "/day?language=" + lang()).getJSONArray("results");
             List<Pick> candidates = new ArrayList<>();
             for (int i = 0; i < hot.length() && i < 20; i++) add(candidates, hot.getJSONObject(i), kind);
             for (Pick pick : candidates) {
@@ -406,11 +453,13 @@ final class Recs {
         List<Pick> newMovies = new ArrayList<>(), newShows = new ArrayList<>();
         for (int i = 0; i < movies.length(); i++) add(newMovies, movies.getJSONObject(i), "movie");
         for (int i = 0; i < shows.length(); i++) add(newShows, shows.getJSONObject(i), "tv");
-        // Trending first, then the new releases; movies and shows alternating, without repeats, up to 24.
+        // Trending first, then the new releases (RELEASES kept for them), then more trending if there's room; movies
+        // and shows mixed (MOVIES_PER_SHOW), without repeats, up to MAX_PICKS.
         List<Pick> list = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
-        alternate(list, seen, hotMovies, hotShows, 24);
-        alternate(list, seen, newMovies, newShows, 24);
+        alternate(list, seen, hotMovies, hotShows, MAX_PICKS - RELEASES);
+        alternate(list, seen, newMovies, newShows, MAX_PICKS);
+        alternate(list, seen, hotMovies, hotShows, MAX_PICKS);
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations");
         picks = list;
         period = p;
@@ -424,10 +473,18 @@ final class Recs {
         return Ui.en ? "en-US" : "pt-BR";
     }
 
-    private static void alternate(List<Pick> out, java.util.Set<String> seen, List<Pick> a, List<Pick> b, int max) {
-        for (int i = 0; i < Math.max(a.size(), b.size()) && out.size() < max; i++) {
-            if (i < a.size() && seen.add(key(a.get(i)))) out.add(a.get(i));
-            if (i < b.size() && out.size() < max && seen.add(key(b.get(i)))) out.add(b.get(i));
+    /** MOVIES_PER_SHOW movies, then one show, and again; when one list runs out, the other fills the rest. */
+    private static void alternate(List<Pick> out, java.util.Set<String> seen, List<Pick> movies, List<Pick> shows, int max) {
+        int m = 0, s = 0;
+        while ((m < movies.size() || s < shows.size()) && out.size() < max) {
+            for (int n = 0; n < MOVIES_PER_SHOW && m < movies.size() && out.size() < max; n++) {
+                Pick p = movies.get(m++);
+                if (seen.add(key(p))) out.add(p);
+            }
+            if (s < shows.size() && out.size() < max) {
+                Pick p = shows.get(s++);
+                if (seen.add(key(p))) out.add(p);
+            }
         }
     }
 
@@ -452,7 +509,8 @@ final class Recs {
     /** Genre, runtime (or seasons) and the service it's on, among the ones the TV has. */
     private void fetchDetails(Pick p) throws Exception {
         JSONObject o = get("/" + p.kind + "/" + p.id
-                + "?language=" + lang() + "&append_to_response=watch/providers,images&include_image_language=null," + Ui.language + ",en");
+                + "?language=" + lang() + "&append_to_response=watch/providers,images,external_ids&include_image_language=null,"
+                + Ui.language + ",en");
         String best = bestBackdrop(o.optJSONObject("images"));
         if (best != null) p.backdrop = best;
         List<String> parts = new ArrayList<>();
@@ -480,6 +538,14 @@ final class Recs {
                 p.app = s[1];
                 p.pkg = s[2];
             }
+        }
+        if (p.app == null && installed(STREMIO)) {
+            JSONObject ids = o.optJSONObject("external_ids");
+            String imdb = ids == null ? "" : ids.optString("imdb_id", "");
+            p.app = "stremio";
+            p.pkg = STREMIO;
+            p.link = imdb.startsWith("tt") ? "stremio:///detail/" + (p.kind.equals("movie") ? "movie" : "series") + "/" + imdb
+                    : "stremio:///search?search=" + URLEncoder.encode(p.title, "UTF-8");
         }
         if (p.app != null) parts.add(SERVICE_NAME.get(p.app));
         p.meta = String.join(" · ", parts);
@@ -540,7 +606,7 @@ final class Recs {
     private long sourceStamp() {
         long stamp = Config.TMDB_KEY.hashCode() * 31L + REGION.hashCode();
         for (String[] service : SERVICES) stamp = stamp * 31L + (installed(service[2]) ? service[2].hashCode() : 0);
-        return stamp;
+        return stamp * 31L + (installed(STREMIO) ? STREMIO.hashCode() : 0);
     }
 
     private JSONObject get(String path) throws IOException, org.json.JSONException {
@@ -568,7 +634,7 @@ final class Recs {
         return key.isEmpty() ? null : key;
     }
 
-    // MARK: - Images (TMDB originals on disk, up to 24 so the whole list fits; this hour's kept ready in memory)
+    // MARK: - Images (TMDB originals on disk, up to MAX_PICKS so the whole list fits; this hour's kept ready in memory)
 
     private void download(Pick p) throws IOException {
         File f = imageFile(p);
@@ -612,7 +678,8 @@ final class Recs {
             if (forLight != light) return;   // the design changed midway: this one is stale
             synchronized (images) {
                 images.put(p.backdrop, backdrop);
-                while (images.size() > (forLight ? 10 : 4)) images.remove(images.keySet().iterator().next());
+                // Light: the three tabs' cards plus the next three of the shown tab.
+                while (images.size() > (forLight ? 13 : 4)) images.remove(images.keySet().iterator().next());
             }
             notifyListeners();
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
@@ -624,9 +691,9 @@ final class Recs {
 
     private static void prune(File dir) {
         File[] files = dir.listFiles();
-        if (files == null || files.length <= 24) return;
+        if (files == null || files.length <= MAX_PICKS) return;
         Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-        for (int i = 0; i < files.length - 24; i++) {
+        for (int i = 0; i < files.length - MAX_PICKS; i++) {
             //noinspection ResultOfMethodCallIgnored
             files[i].delete();
         }
@@ -640,7 +707,7 @@ final class Recs {
             for (Pick p : picks) {
                 a.put(new JSONObject().put("id", p.id).put("kind", p.kind).put("title", p.title).put("backdrop", p.backdrop)
                         .put("meta", p.meta).put("app", p.app == null ? "" : p.app).put("pkg", p.pkg == null ? "" : p.pkg)
-                        .put("detailed", p.detailed));
+                        .put("link", p.link == null ? "" : p.link).put("detailed", p.detailed));
             }
             cache.edit().putString("picks", a.toString()).putInt("period", period).putLong("listAt", listAt)
                     .putString("language", listLanguage)
@@ -662,6 +729,7 @@ final class Recs {
             p.meta = o.optString("meta");
             p.app = o.optString("app").isEmpty() ? null : o.optString("app");
             p.pkg = o.optString("pkg").isEmpty() ? null : o.optString("pkg");
+            p.link = o.optString("link").isEmpty() ? null : o.optString("link");
             p.detailed = o.optBoolean("detailed");
             out.add(p);
         }

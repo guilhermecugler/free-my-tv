@@ -23,6 +23,8 @@
         <package android:name="com.cbs.ott" />
         <package android:name="com.peacocktv.peacockandroid" />
         <package android:name="com.globo.globotv" />
+        <package android:name="com.stremio.one" />
+        <package android:name="com.crunchyroll.crunchyroid" />
         <package android:name="com.spotify.tv.android" />
         <package android:name="com.tcl.tv" />
         <package android:name="com.google.android.tv" />

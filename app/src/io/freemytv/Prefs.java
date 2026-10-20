@@ -77,6 +77,10 @@ final class Prefs {
 
     // MARK: - Widgets and coins
 
+    /** The home screen's soft click when moving with the arrows and pressing OK. */
+    static boolean sounds() { return app == null || sp().getBoolean("sounds", true); }
+    static void setSounds(boolean on) { put("sounds", on); }
+
     static boolean weather() { return sp().getBoolean("weather", true); }
     static void setWeather(boolean on) { put("weather", on); }
 
