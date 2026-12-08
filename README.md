@@ -29,7 +29,15 @@ Open source. Built with Claude Code. One button to undo.
 
 ## Install
 
-About ten minutes. You need a Google TV or Android TV (Android 9 or newer) and a computer on the same Wi-Fi.
+About ten minutes.
+
+**What you need**
+
+- A Google TV or Android TV running Android 9 or newer.
+- A computer on the same Wi-Fi as the TV (macOS, Linux, or Windows with WSL).
+- The TV's IP address (Settings → Network & Internet).
+- Optional: a free [TMDB key](#the-tmdb-key). Without it everything works except the trending picks and the screensaver photos.
+- For the manual way only: a JDK 17+, the Android SDK command-line tools (build-tools 34, platform android-34) and adb. Claude Code installs these for you.
 
 ### The easy way: Claude Code
 
@@ -46,8 +54,8 @@ About ten minutes. You need a Google TV or Android TV (Android 9 or newer) and a
 
 ### The manual way
 
-1. **On the TV**, do step 1 above.
-2. **Tools:** a JDK (17+), the Android SDK command-line tools (build-tools 34, platform android-34) and adb. On a Mac:
+1. **On the TV**, do step 1 above (developer mode, USB debugging, IP address).
+2. **Install the tools** (skip what you already have). On a Mac:
    ```bash
    brew install --cask temurin android-commandlinetools android-platform-tools
    sdkmanager "build-tools;34.0.0" "platforms;android-34"
@@ -57,17 +65,18 @@ About ten minutes. You need a Google TV or Android TV (Android 9 or newer) and a
    ```bash
    ./build.sh
    ```
-   The first run creates `config.properties`. Set your city and your [TMDB key](#the-tmdb-key) there, then run it again.
+   The first run creates `config.properties` and builds with its defaults. Open it, set your city (`city`, `latitude`, `longitude`) and your [TMDB key](#the-tmdb-key), then run `./build.sh` again. It ends with `Built FreeMyTV.apk`.
 4. **Install:**
    ```bash
    adb connect 192.168.1.50:5555
    adb install -r FreeMyTV.apk
    ```
+   Swap in your TV's IP. The TV asks *Allow USB debugging?*: accept and tick *Always allow*.
    On TCL TVs, also let it run in the background (TCL blocks it by default, and the switch never starts):
    ```bash
    adb shell "appops set io.freemytv AUTO_START allow || appops set io.freemytv APP_AUTO_START allow"
    ```
-5. **On the TV**, open *Free My TV* → *Home Screen* → *Free My TV*.
+5. **On the TV**, open *Free My TV* → *Home Screen* → *Free My TV*. The TV asks once more to allow debugging: accept. Do the switch on the TV, not from the computer.
 
 ## Settings
 
@@ -93,7 +102,7 @@ Free, and it takes two minutes: create an account at [themoviedb.org](https://ww
 
 ## Going back
 
-On the TV: *Free My TV* → *Home Screen* → *Original*. The factory home screen, screensaver and every app come back exactly as they were. If the new home screen ever crashes three times in five minutes, it switches back by itself.
+On the TV: *Free My TV* → *Home Screen* → *Original*. This is the one button that undoes everything. The factory home screen, screensaver and every app come back exactly as they were. If the new home screen ever crashes three times in five minutes, it switches back by itself.
 
 To remove it for good, switch to *Original* first, then uninstall *Free My TV* (Settings → Apps).
 
